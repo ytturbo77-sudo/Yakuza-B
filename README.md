@@ -59,9 +59,11 @@
 FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 ```
 
-## Download APK from GitHub Actions
-After pushing this repository to GitHub, the workflow in `.github/workflows/build-apk.yml` automatically builds an installable debug APK:
-1. Open your repository on GitHub and click **Actions**.
-2. Select the latest **Build Yakuza B APK** run (or click **Run workflow**).
-3. Under **Artifacts**, click **YakuzaB-debug-apk** to download the ZIP containing the `.apk` file.
+## Direct Download (Android APK via GitHub Releases)
+After pushing this repository to GitHub, `.github/workflows/build-apk.yml` automatically builds **Yakuza B**, generates `SHA256SUMS.txt`, and publishes a **GitHub Release** with a direct download table:
+1. Open your repository on GitHub (app or web).
+2. Tap **Releases** → **Latest** (e.g., `Yakuza B 1.0`).
+3. Tap `YakuzaB-1.0-android.apk` in the download table to download and install directly on Android.
+4. *(Optional)* Verify file integrity with `SHA256SUMS.txt`.
 
+> Note: Pushing to `main`/`master` updates the `latest` release automatically; pushing a `v*` tag (such as `v1.0.1`) creates a versioned release. You can also trigger it manually from **Actions** → **Build & Release Yakuza B APK** → **Run workflow**.

@@ -1,17 +1,19 @@
-name: Build Yakuza B APK
+name: Build & Release Yakuza B APK
 
 on:
   push:
     branches:
       - main
       - master
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-debug-apk:
+  build-and-release-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -57,10 +59,65 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleDebug --stacktrace
 
+      - name: Package release assets and SHA-256 checksums
+        id: pkg
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION" ]; then
+            VERSION="1.0"
+          fi
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="latest"
+          fi
+
+          APK_NAME="YakuzaB-${VERSION}-android.apk"
+          mkdir -p release-assets
+          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/${APK_NAME}"
+          (cd release-assets && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
+
+          APK_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
+          SUM_URL="https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
+
+          {
+            echo "## Download Yakuza B"
+            echo ""
+            echo "| File | Platform |"
+            echo "| --- | --- |"
+            echo "| [${APK_NAME}](${APK_URL}) | Android |"
+            echo ""
+            echo "All files are listed with their SHA-256 hashes in [SHA256SUMS.txt](${SUM_URL})."
+            echo ""
+            echo "### Install on Android"
+            echo "1. Tap \`${APK_NAME}\` above to download directly."
+            echo "2. Open the downloaded file on your phone."
+            echo "3. Allow **Install unknown apps** when prompted, then tap **Install**."
+          } > release-notes.md
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=Yakuza B ${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: YakuzaB-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: release-assets/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release with direct download links
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: ${{ steps.pkg.outputs.title }}
+          body_path: release-notes.md
+          make_latest: "true"
+          files: |
+            release-assets/*.apk
+            release-assets/SHA256SUMS.txt
