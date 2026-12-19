@@ -239,7 +239,10 @@ fun AccountScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(s.syncedStatus, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = if (currentUser != null) s.syncedStatus else s.localOnlyStatus,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         SyncCategoryRow(Icons.Filled.Bookmark, s.syncBookmarks, "$bookmarksCount local", currentUser != null)
                         SyncCategoryRow(Icons.Filled.History, s.syncHistory, "$historyCount local", currentUser != null)
                         SyncCategoryRow(Icons.Filled.Star, s.syncShortcuts, "$shortcutsCount local", currentUser != null)
