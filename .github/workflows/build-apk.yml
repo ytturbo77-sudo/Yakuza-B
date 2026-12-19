@@ -16,6 +16,8 @@ jobs:
   build-and-release-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -28,10 +30,15 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+      - name: Install Android SDK 37 platform and build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" \
+            || sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0" \
+            || sdkmanager "platform-tools" "build-tools;36.0.0" \
+            || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -53,11 +60,12 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          ls -lh debug.keystore
 
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Package release assets and SHA-256 checksums
         id: pkg
@@ -115,6 +123,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.pkg.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: ${{ steps.pkg.outputs.title }}
           body_path: release-notes.md
           make_latest: "true"
