@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "Yakuza B"
 
 include(":app")
+include(":shared")
+include(":desktopApp")

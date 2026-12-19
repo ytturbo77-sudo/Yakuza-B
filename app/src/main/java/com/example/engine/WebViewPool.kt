@@ -33,6 +33,7 @@ class WebViewPool(
     private val context: Context,
     private val privacyService: PrivacySecurityService,
     private val downloadService: DownloadManagerService,
+    private val searchService: SearchEngineService = SearchEngineService(),
     private val getSettings: () -> BrowserSettings,
     private val onTabStateChanged: (tabId: String, updater: (BrowserTab) -> BrowserTab) -> Unit,
     private val onPageVisited: (tabId: String, url: String, title: String) -> Unit,
@@ -49,15 +50,19 @@ class WebViewPool(
 ) {
     private val webViews = ConcurrentHashMap<String, WebView>()
     private val mobileUserAgents = ConcurrentHashMap<String, String>()
+    private val privateTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val attemptedHttpsUpgrades = ConcurrentHashMap.newKeySet<String>()
 
     fun getOrCreate(tab: BrowserTab): WebView {
         val existing = webViews[tab.id]
         if (existing != null) {
+            if (tab.isPrivate) privateTabIds.add(tab.id) else privateTabIds.remove(tab.id)
             applyDynamicSettings(existing, tab)
             return existing
         }
         val webView = createConfiguredWebView(tab)
         webViews[tab.id] = webView
+        if (tab.isPrivate) privateTabIds.add(tab.id)
         if (tab.url != INTERNAL_HOME_URL && privacyService.isSafeWebScheme(tab.url)) {
             webView.loadUrl(tab.url)
         }
@@ -65,6 +70,24 @@ class WebViewPool(
     }
 
     fun getExisting(tabId: String): WebView? = webViews[tabId]
+
+    fun pauseAll() {
+        webViews.values.forEach { wv ->
+            try {
+                wv.onPause()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun resumeTab(tabId: String) {
+        webViews.forEach { (id, wv) ->
+            try {
+                if (id == tabId) wv.onResume() else wv.onPause()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun applySettingsToAll(tabs: List<BrowserTab>) {
         tabs.forEach { tab ->
@@ -124,24 +147,30 @@ class WebViewPool(
         webViews[tabId]?.clearMatches()
     }
 
-    fun destroyTab(tabId: String, wasPrivate: Boolean) {
+    /**
+     * Destroys a tab's WebView and returns true if this closed the last active private tab.
+     */
+    fun destroyTab(tabId: String, wasPrivate: Boolean): Boolean {
         webViews.remove(tabId)?.let { wv ->
             if (wasPrivate) {
-                wv.clearCache(true)
                 wv.clearFormData()
                 wv.clearHistory()
             }
             wv.stopLoading()
+            wv.onPause()
             wv.removeAllViews()
             wv.destroy()
         }
         mobileUserAgents.remove(tabId)
+        val removedPrivate = privateTabIds.remove(tabId) || wasPrivate
+        return removedPrivate && privateTabIds.isEmpty()
     }
 
     fun destroyAll() {
         webViews.keys.toList().forEach { id ->
-            destroyTab(id, wasPrivate = false)
+            destroyTab(id, wasPrivate = privateTabIds.contains(id))
         }
+        attemptedHttpsUpgrades.clear()
     }
 
     fun clearAllCaches() {
@@ -185,7 +214,6 @@ class WebViewPool(
             with(settings) {
                 javaScriptEnabled = true
                 domStorageEnabled = !tab.isPrivate
-                databaseEnabled = !tab.isPrivate
                 allowFileAccess = false
                 allowContentAccess = false
                 setSupportZoom(true)
@@ -213,7 +241,7 @@ class WebViewPool(
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
                 val url = request?.url?.toString()
-                if (privacyService.shouldBlockRequest(url, getSettings().blockAdsAndTrackers)) {
+                if (privacyService.shouldBlockRequest(url, getSettings().blockAdsAndTrackers, tab.isPrivate)) {
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
@@ -230,16 +258,27 @@ class WebViewPool(
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase() ?: return false
                 if (scheme == "http" || scheme == "https") {
-                    if (getSettings().httpsFirst &&
-                        scheme == "http" &&
-                        !SearchEngineService().isLocalAddress(uri.toString())
-                    ) {
-                        // Allow explicit redirect back to HTTP only if server downgrades; start with loadUrl HTTPS
-                        return false
+                    val rawUrl = uri.toString()
+                    if (request.isForMainFrame && scheme == "http") {
+                        val upgradeKey = privacyService.extractOrigin(rawUrl)
+                        val upgraded = privacyService.shouldUpgradeToHttps(
+                            url = rawUrl,
+                            httpsFirst = getSettings().httpsFirst,
+                            isLocalAddress = searchService.isLocalAddress(rawUrl),
+                            alreadyAttempted = attemptedHttpsUpgrades.contains(upgradeKey),
+                        )
+                        if (upgraded != null) {
+                            attemptedHttpsUpgrades.add(upgradeKey)
+                            if (!tab.isPrivate) {
+                                privacyService.logDiagnostic("HTTPS-first upgrade: ${privacyService.extractHost(rawUrl)}")
+                            }
+                            view?.loadUrl(upgraded)
+                            return true
+                        }
                     }
                     return false
                 }
-                // Handle external links safely (mailto:, tel:, sms:, geo:, etc.)
+                // Handle external links safely (mailto:, tel:, sms:, geo:)
                 return handleExternalUri(uri)
             }
 
@@ -293,7 +332,9 @@ class WebViewPool(
                     else -> "Invalid TLS/SSL certificate"
                 }
                 val subject = error?.certificate?.issuedTo?.dName?.ifBlank { "Unknown" } ?: "Unknown"
-                privacyService.logDiagnostic("SSL blocked: ${privacyService.extractHost(failedUrl)} ($reason)")
+                if (!tab.isPrivate) {
+                    privacyService.logDiagnostic("SSL blocked: ${privacyService.extractHost(failedUrl)} ($reason)")
+                }
                 onSslError(
                     SslWarningInfo(
                         url = failedUrl,
@@ -310,7 +351,9 @@ class WebViewPool(
                 error: WebResourceError?,
             ) {
                 if (request?.isForMainFrame == true) {
-                    privacyService.logDiagnostic("Load error: ${error?.description}")
+                    if (!tab.isPrivate) {
+                        privacyService.logDiagnostic("Load error: ${error?.description}")
+                    }
                     onTabStateChanged(tab.id) { current ->
                         current.copy(isLoading = false, progress = 0)
                     }
@@ -347,15 +390,39 @@ class WebViewPool(
                 val hitTest = view?.hitTestResult
                 val targetUrl = hitTest?.extra
                 if (getSettings().blockPopups && !isUserGesture) {
-                    privacyService.logDiagnostic("Blocked popup window")
-                    onPopupBlocked(targetUrl ?: "popup")
+                    if (!tab.isPrivate) {
+                        privacyService.logDiagnostic("Blocked popup window")
+                    }
+                    onPopupBlocked(targetUrl?.let(privacyService::extractHost) ?: "popup")
                     return false
                 }
                 if (!targetUrl.isNullOrBlank() && privacyService.isSafeWebScheme(targetUrl)) {
                     onOpenNewTab(targetUrl, tab.isPrivate)
                     return false
                 }
-                return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val transient = WebView(context).apply {
+                    settings.javaScriptEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            childView: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean {
+                            val popupUrl = request?.url?.toString()
+                            if (!popupUrl.isNullOrBlank() && privacyService.isSafeWebScheme(popupUrl)) {
+                                onOpenNewTab(popupUrl, tab.isPrivate)
+                            }
+                            childView?.stopLoading()
+                            childView?.destroy()
+                            return true
+                        }
+                    }
+                }
+                transport.webView = transient
+                resultMsg.sendToTarget()
+                return true
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -409,8 +476,10 @@ class WebViewPool(
             if (!url.isNullOrBlank()) {
                 val id = downloadService.startDownload(url, userAgent, contentDisposition, mimetype)
                 val hint = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimetype)
-                onDownloadStarted("$hint")
-                privacyService.logDiagnostic("Queued download #$id: $hint")
+                onDownloadStarted(hint)
+                if (!tab.isPrivate) {
+                    privacyService.logDiagnostic("Queued download #$id")
+                }
             }
         }
 
@@ -435,30 +504,46 @@ class WebViewPool(
         applyCookiePolicy(webView, currentSettings, tab.isPrivate)
     }
 
+    /**
+     * Applies per-WebView third-party cookie controls.
+     * Note: CookieManager.setAcceptCookie() is process-global on Android WebView, so we avoid
+     * flipping it off for a single private tab when normal tabs are active; instead we block
+     * third-party cookies, disable DOM storage & disk cache on private WebViews, and flush session
+     * cookies when the last private tab closes.
+     */
     private fun applyCookiePolicy(webView: WebView, settings: BrowserSettings, isPrivate: Boolean) {
         try {
             val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(!isPrivate)
+            val hasOnlyPrivateTabs = isPrivate && webViews.keys.all { it in privateTabIds }
+            if (hasOnlyPrivateTabs) {
+                cm.setAcceptCookie(false)
+            } else if (!isPrivate) {
+                cm.setAcceptCookie(true)
+            }
             cm.setAcceptThirdPartyCookies(webView, !isPrivate && !settings.blockThirdPartyCookies)
         } catch (_: Exception) {
         }
     }
 
     private fun handleExternalUri(uri: Uri): Boolean {
-        val allowedExternal = setOf("mailto", "tel", "sms", "geo")
-        val scheme = uri.scheme?.lowercase() ?: return true
-        if (scheme !in allowedExternal) {
-            onMessage("Blocked external scheme: $scheme")
+        val scheme = uri.scheme?.lowercase()
+        if (!privacyService.isAllowedExternalUri(scheme, uri.toString())) {
+            onMessage("Blocked external scheme: ${scheme ?: "unknown"}")
             return true
         }
         return try {
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                selector = null
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
             true
         } catch (_: ActivityNotFoundException) {
             onMessage("No app installed for $scheme links")
+            true
+        } catch (_: SecurityException) {
+            onMessage("Blocked unsafe external link")
             true
         }
     }

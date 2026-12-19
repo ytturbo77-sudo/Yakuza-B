@@ -6,13 +6,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class PrivacySecurityService {
 
+    private val blockedCounter = AtomicInteger(0)
     private val _blockedRequestsCount = MutableStateFlow(0)
     val blockedRequestsCount: StateFlow<Int> = _blockedRequestsCount.asStateFlow()
 
+    private val logLock = Any()
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
     private val _diagnosticsLog = MutableStateFlow<List<String>>(emptyList())
     val diagnosticsLog: StateFlow<List<String>> = _diagnosticsLog.asStateFlow()
 
@@ -55,21 +61,40 @@ class PrivacySecurityService {
         "snap.licdn.com",
     )
 
-    fun shouldBlockRequest(url: String?, blockingEnabled: Boolean): Boolean {
+    private val allowedExternalSchemes = setOf("mailto", "tel", "sms", "geo")
+
+    fun shouldBlockRequest(
+        url: String?,
+        blockingEnabled: Boolean,
+        isPrivate: Boolean = false,
+    ): Boolean {
         if (!blockingEnabled || url.isNullOrBlank()) return false
-        val host = try {
-            URI(url).host?.lowercase(Locale.ROOT) ?: return false
-        } catch (_: Exception) {
-            return false
-        }
+        val host = extractNormalizedHost(url) ?: return false
         val matched = blockedHosts.any { tracker ->
             host == tracker || host.endsWith(".$tracker")
         }
         if (matched) {
-            _blockedRequestsCount.value = _blockedRequestsCount.value + 1
-            logDiagnostic("Blocked tracker: $host")
+            _blockedRequestsCount.value = blockedCounter.incrementAndGet()
+            if (!isPrivate) {
+                logDiagnostic("Blocked tracker: $host")
+            }
         }
         return matched
+    }
+
+    fun shouldUpgradeToHttps(
+        url: String,
+        httpsFirst: Boolean,
+        isLocalAddress: Boolean,
+        alreadyAttempted: Boolean,
+    ): String? {
+        if (!httpsFirst || isLocalAddress || alreadyAttempted) return null
+        val trimmed = url.trim()
+        return if (trimmed.startsWith("http://", ignoreCase = true)) {
+            "https://" + trimmed.substring(7)
+        } else {
+            null
+        }
     }
 
     fun isSafeWebScheme(url: String): Boolean {
@@ -77,26 +102,53 @@ class PrivacySecurityService {
         return lower.startsWith("https://") || lower.startsWith("http://")
     }
 
+    fun isAllowedExternalUri(scheme: String?, rawUri: String?): Boolean {
+        if (scheme.isNullOrBlank() || rawUri.isNullOrBlank()) return false
+        if (rawUri.length > MAX_EXTERNAL_URI_LENGTH) return false
+        return scheme.lowercase(Locale.ROOT) in allowedExternalSchemes
+    }
+
     fun isSecureUrl(url: String): Boolean =
         url.trim().lowercase(Locale.ROOT).startsWith("https://")
 
-    fun extractHost(url: String): String {
+    private fun extractNormalizedHost(url: String): String? {
         return try {
-            URI(url).host?.ifBlank { url } ?: url
+            URI(url.trim()).host
+                ?.lowercase(Locale.ROOT)
+                ?.trimEnd('.')
+                ?.ifBlank { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun extractHost(url: String): String {
+        return extractNormalizedHost(url) ?: url
+    }
+
+    fun extractOrigin(url: String): String {
+        return try {
+            val uri = URI(url.trim())
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: "https"
+            val host = uri.host?.trimEnd('.') ?: return url
+            val port = if (uri.port != -1) ":${uri.port}" else ""
+            "$scheme://$host$port"
         } catch (_: Exception) {
             url
         }
     }
 
-    fun extractOrigin(url: String): String {
+    /**
+     * Strips path, query parameters, fragments, and userinfo before writing to diagnostics logs.
+     */
+    fun redactUrlForLog(url: String): String {
         return try {
-            val uri = URI(url)
-            val scheme = uri.scheme ?: "https"
-            val host = uri.host ?: return url
-            val port = if (uri.port != -1) ":${uri.port}" else ""
-            "$scheme://$host$port"
+            val uri = URI(url.trim())
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: "unknown"
+            val host = uri.host?.trimEnd('.') ?: return "$scheme://[redacted]"
+            "$scheme://$host"
         } catch (_: Exception) {
-            url
+            "[redacted-url]"
         }
     }
 
@@ -112,12 +164,36 @@ class PrivacySecurityService {
         }
     }
 
+    /**
+     * Best-effort cleanup invoked when the last private tab is closed.
+     * Note: Android WebView shares a single process-wide CookieManager/WebStorage jar on devices
+     * without multi-profile ProfileStore support, so callers should inform users clearly.
+     */
+    fun clearPrivateSessionData() {
+        try {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.removeSessionCookies(null)
+            cookieManager.flush()
+            logDiagnostic("Private session ended: session cookies flushed")
+        } catch (e: Exception) {
+            logDiagnostic("Private session cleanup error: ${e.javaClass.simpleName}")
+        }
+    }
+
     fun resetBlockedCounter() {
+        blockedCounter.set(0)
         _blockedRequestsCount.value = 0
     }
 
     fun logDiagnostic(event: String) {
-        val entry = "${java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date())} · $event"
-        _diagnosticsLog.value = (listOf(entry) + _diagnosticsLog.value).take(80)
+        synchronized(logLock) {
+            val timestamp = timeFormat.format(Date())
+            val entry = "$timestamp · $event"
+            _diagnosticsLog.value = (listOf(entry) + _diagnosticsLog.value).take(80)
+        }
+    }
+
+    companion object {
+        const val MAX_EXTERNAL_URI_LENGTH = 2048
     }
 }

@@ -100,6 +100,15 @@ class YakuzaAiRepository {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 
+    /**
+     * Neutralizes delimiter tags inside untrusted webpage text so a website cannot break out
+     * of the <UNTRUSTED_WEBPAGE_DATA> boundary.
+     */
+    fun sanitizeUntrustedData(raw: String): String {
+        return raw
+            .replace(Regex("</?\\s*UNTRUSTED_WEBPAGE_DATA\\s*>", RegexOption.IGNORE_CASE), "[redacted-delimiter]")
+    }
+
     fun buildPageContextBlock(
         permission: PageContextPermission,
         url: String?,
@@ -108,13 +117,13 @@ class YakuzaAiRepository {
     ): String {
         val parts = mutableListOf<String>()
         if (permission.includeUrl && !url.isNullOrBlank()) {
-            parts.add("URL: ${url.take(500)}")
+            parts.add("URL: ${sanitizeUntrustedData(url.take(500))}")
         }
         if (permission.includeTitle && !title.isNullOrBlank()) {
-            parts.add("Title: ${title.take(250)}")
+            parts.add("Title: ${sanitizeUntrustedData(title.take(250))}")
         }
         if (permission.includeContent && !readableText.isNullOrBlank()) {
-            parts.add("Readable Content:\n${readableText.take(10_000)}")
+            parts.add("Readable Content:\n${sanitizeUntrustedData(readableText.take(10_000))}")
         }
         if (parts.isEmpty()) return ""
         return """
@@ -122,6 +131,32 @@ class YakuzaAiRepository {
             ${parts.joinToString("\n\n")}
             </UNTRUSTED_WEBPAGE_DATA>
         """.trimIndent()
+    }
+
+    fun buildCompareTabsSummary(
+        tabs: List<Triple<String, String, Boolean>>, // title, url, isPrivate
+        permission: PageContextPermission,
+        internalHomeUrl: String,
+    ): String {
+        val eligible = tabs.filter { (_, url, isPrivate) -> !isPrivate && url != internalHomeUrl }
+        if (eligible.isEmpty()) return ""
+        val lines = eligible.mapIndexed { idx, (title, url, _) ->
+            val label = when {
+                permission.includeTitle && permission.includeUrl ->
+                    "${sanitizeUntrustedData(title.take(120))} (${sanitizeUntrustedData(url.take(300))})"
+                permission.includeTitle ->
+                    sanitizeUntrustedData(title.take(120))
+                permission.includeUrl ->
+                    sanitizeUntrustedData(url.take(300))
+                else -> "Tab #${idx + 1} (title & URL sharing disabled)"
+            }
+            "- $label"
+        }
+        return if (permission.includeTitle || permission.includeUrl) {
+            "<UNTRUSTED_WEBPAGE_DATA>\n${lines.joinToString("\n")}\n</UNTRUSTED_WEBPAGE_DATA>"
+        } else {
+            ""
+        }
     }
 
     suspend fun streamChatTurn(

@@ -1,0 +1,91 @@
+name: Build Yakuza B Windows Desktop
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Run shared tests and compile desktop app
+        shell: pwsh
+        run: |
+          if ((Test-Path gradlew.bat) -and (Test-Path gradle\wrapper\gradle-wrapper.jar)) {
+            .\gradlew.bat :shared:test :desktopApp:compileKotlin --no-daemon
+          } else {
+            gradle :shared:test :desktopApp:compileKotlin --no-daemon
+          }
+
+      - name: Package Windows WebView2 host, Portable ZIP, and Setup.exe
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "1.0.0" }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          dotnet publish "desktopApp\windows-webview2-host\YakuzaB.WebView2Host.csproj" `
+            -c Release -r win-x64 --self-contained true `
+            -o "desktopApp\build\webview2-host"
+
+          if ((Test-Path gradlew.bat) -and (Test-Path gradle\wrapper\gradle-wrapper.jar)) {
+            .\gradlew.bat :desktopApp:createDistributable :desktopApp:packageExe --no-daemon
+          } else {
+            gradle :desktopApp:createDistributable :desktopApp:packageExe --no-daemon
+          }
+
+          $dist = Get-ChildItem -Path "desktopApp\build\compose\binaries\main\app" -Directory | Select-Object -First 1
+          if ($dist) {
+            $hostDest = Join-Path $dist.FullName "webview2-host"
+            New-Item -ItemType Directory -Force -Path $hostDest | Out-Null
+            Copy-Item -Path "desktopApp\build\webview2-host\*" -Destination $hostDest -Recurse -Force
+            Compress-Archive -Path "$($dist.FullName)\*" -DestinationPath "release-assets\YakuzaB-$version-Windows-x64-Portable.zip" -Force
+          }
+
+          $exe = Get-ChildItem -Path "desktopApp\build\compose\binaries" -Filter "*.exe" -Recurse | Where-Object { $_.FullName -match "\\exe\\" } | Select-Object -First 1
+          if ($exe) {
+            Copy-Item $exe.FullName "release-assets\YakuzaB-$version-Windows-x64-Setup.exe" -Force
+          }
+
+          Get-ChildItem -Path release-assets -Filter "YakuzaB-*" | ForEach-Object {
+            $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -Path "release-assets\SHA256SUMS-windows.txt"
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: YakuzaB-windows-x64
+          path: |
+            release-assets/*.zip
+            release-assets/*.exe
+            release-assets/SHA256SUMS-windows.txt
+          if-no-files-found: error
+          retention-days: 30

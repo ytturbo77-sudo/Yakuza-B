@@ -56,6 +56,7 @@ import com.example.ui.theme.YakuzaBTheme
 class MainActivity : ComponentActivity() {
 
     private var pendingViewUrl: String? = null
+    private var activeViewModel: BrowserViewModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val viewModel: BrowserViewModel = viewModel()
+            activeViewModel = viewModel
             LaunchedEffect(pendingViewUrl) {
                 pendingViewUrl?.let { url ->
                     viewModel.openExternalUrlInBrowser(url)
@@ -76,6 +78,16 @@ class MainActivity : ComponentActivity() {
             }
             YakuzaBRoot(viewModel = viewModel)
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        activeViewModel?.onAppPaused()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activeViewModel?.onAppResumed()
     }
 
     override fun onNewIntent(intent: Intent) {

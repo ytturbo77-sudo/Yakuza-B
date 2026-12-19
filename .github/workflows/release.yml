@@ -1,0 +1,59 @@
+name: Unified Cross-Platform Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    uses: ./.github/workflows/build-apk.yml
+    secrets: inherit
+
+  linux:
+    uses: ./.github/workflows/build-linux.yml
+
+  windows:
+    uses: ./.github/workflows/build-windows.yml
+
+  publish-summary:
+    needs: [android, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: YakuzaB-debug-apk
+          path: all-assets/android
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: YakuzaB-linux-x64
+          path: all-assets/linux
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: YakuzaB-windows-x64
+          path: all-assets/windows
+
+      - name: Consolidate SHA256SUMS and publish release
+        run: |
+          mkdir -p dist
+          find all-assets -type f \( -name "*.apk" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.exe" -o -name "*.zip" \) -exec cp {} dist/ \;
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish unified GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Yakuza B ${{ github.ref_name }}
+          files: |
+            dist/*
+          generate_release_notes: true

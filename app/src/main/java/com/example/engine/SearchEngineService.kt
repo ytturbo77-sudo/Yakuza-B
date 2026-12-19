@@ -98,13 +98,21 @@ class SearchEngineService(
     }
 
     fun isLocalAddress(url: String): Boolean {
-        val hostPart = url.substringAfter("://", url)
+        val authority = url.substringAfter("://", url)
             .substringBefore("/")
             .substringBefore("?")
-            .substringBefore(":")
+            .substringBefore("#")
+            .substringAfterLast("@")
             .lowercase()
+        val hostPart = if (authority.startsWith("[")) {
+            authority.substringAfter("[").substringBefore("]")
+        } else {
+            authority.substringBefore(":")
+        }.trimEnd('.')
         return hostPart == "localhost" ||
             hostPart == "127.0.0.1" ||
+            hostPart == "0.0.0.0" ||
+            hostPart == "::1" ||
             hostPart == "10.0.2.2" ||
             hostPart.endsWith(".local") ||
             hostPart.startsWith("192.168.") ||

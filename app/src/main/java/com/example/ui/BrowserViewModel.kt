@@ -67,7 +67,7 @@ data class PendingPermissionPrompt(
     val onDecision: (Boolean) -> Unit,
 )
 
-class BrowserViewModel @JvmOverloads constructor(
+class BrowserViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
 
@@ -200,6 +200,7 @@ class BrowserViewModel @JvmOverloads constructor(
             context = application,
             privacyService = privacyService,
             downloadService = downloadService,
+            searchService = searchService,
             getSettings = { _settings.value },
             onTabStateChanged = { tabId, updater ->
                 _tabs.value = _tabs.value.map { if (it.id == tabId) updater(it) else it }
@@ -443,7 +444,9 @@ class BrowserViewModel @JvmOverloads constructor(
         _tabs.value = _tabs.value.map { if (it.id == tab.id) updated else it }
         _currentScreen.value = AppScreen.BROWSER
         webViewPool.loadUrl(updated, resolved)
-        privacyService.logDiagnostic("Navigate: $resolved")
+        if (!updated.isPrivate) {
+            privacyService.logDiagnostic("Navigate: ${privacyService.redactUrlForLog(resolved)}")
+        }
     }
 
     fun openExternalUrlInBrowser(url: String) {
@@ -477,6 +480,9 @@ class BrowserViewModel @JvmOverloads constructor(
         if (switchTo) {
             _activeTabId.value = newTab.id
             _currentScreen.value = if (url == INTERNAL_HOME_URL) AppScreen.HOME else AppScreen.BROWSER
+            if (webViewPoolInitialized) {
+                webViewPool.resumeTab(newTab.id)
+            }
         }
         if (url != INTERNAL_HOME_URL) {
             webViewPool.loadUrl(newTab, url)
@@ -487,6 +493,24 @@ class BrowserViewModel @JvmOverloads constructor(
         val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
         _activeTabId.value = target.id
         _currentScreen.value = if (target.url == INTERNAL_HOME_URL) AppScreen.HOME else AppScreen.BROWSER
+        if (webViewPoolInitialized) {
+            webViewPool.resumeTab(target.id)
+        }
+    }
+
+    fun onAppPaused() {
+        if (webViewPoolInitialized) {
+            webViewPool.pauseAll()
+        }
+    }
+
+    fun onAppResumed() {
+        if (webViewPoolInitialized) {
+            val active = activeTab()
+            if (_currentScreen.value == AppScreen.BROWSER && active.url != INTERNAL_HOME_URL) {
+                webViewPool.resumeTab(active.id)
+            }
+        }
     }
 
     fun closeTab(tabId: String) {
@@ -494,7 +518,10 @@ class BrowserViewModel @JvmOverloads constructor(
         if (!target.isPrivate && target.url != INTERNAL_HOME_URL) {
             _closedTabs.value = (listOf(ClosedTabRecord(target.url, target.title)) + _closedTabs.value).take(15)
         }
-        webViewPool.destroyTab(tabId, target.isPrivate)
+        val wasLastPrivate = webViewPool.destroyTab(tabId, target.isPrivate)
+        if (wasLastPrivate) {
+            privacyService.clearPrivateSessionData()
+        }
         val remaining = _tabs.value.filterNot { it.id == tabId }
         if (remaining.isEmpty()) {
             val replacement = BrowserTab(title = "Home", isPrivate = false)
@@ -511,11 +538,17 @@ class BrowserViewModel @JvmOverloads constructor(
 
     fun closeAllTabs(privateOnly: Boolean) {
         val toClose = _tabs.value.filter { if (privateOnly) it.isPrivate else true }
+        var closedLastPrivate = false
         toClose.forEach { tab ->
             if (!tab.isPrivate && tab.url != INTERNAL_HOME_URL) {
                 _closedTabs.value = (listOf(ClosedTabRecord(tab.url, tab.title)) + _closedTabs.value).take(15)
             }
-            webViewPool.destroyTab(tab.id, tab.isPrivate)
+            if (webViewPool.destroyTab(tab.id, tab.isPrivate)) {
+                closedLastPrivate = true
+            }
+        }
+        if (closedLastPrivate) {
+            privacyService.clearPrivateSessionData()
         }
         val remaining = _tabs.value.filterNot { if (privateOnly) it.isPrivate else true }
         if (remaining.isEmpty()) {
@@ -718,7 +751,13 @@ class BrowserViewModel @JvmOverloads constructor(
     fun clearAllHistory() {
         viewModelScope.launch {
             db.historyDao().clearAll()
-            emitToast("History cleared")
+            emitToast(
+                if (_currentUser.value != null) {
+                    "Local history cleared (cloud-synced copies remain in your account)"
+                } else {
+                    "History cleared"
+                }
+            )
         }
     }
 
@@ -809,11 +848,18 @@ class BrowserViewModel @JvmOverloads constructor(
             AiQuickAction.EXTRACT ->
                 if (isArabic) "استخرج الحقائق الأساسية والتواريخ والأرقام والنقاط المهمة من الصفحة." else "Extract the key facts, dates, figures, and takeaways from this page."
             AiQuickAction.COMPARE_TABS -> {
-                val tabSummary = _tabs.value
-                    .filter { it.url != INTERNAL_HOME_URL }
-                    .joinToString("\n") { "- ${it.title} (${it.url})" }
+                val perm = _pageContextPermission.value
+                if (!perm.includeUrl && !perm.includeTitle) {
+                    emitToast("Enable Share Title or Share URL to compare tabs")
+                    return
+                }
+                val tabSummary = aiRepository.buildCompareTabsSummary(
+                    tabs = _tabs.value.map { Triple(it.title, it.url, it.isPrivate) },
+                    permission = perm,
+                    internalHomeUrl = INTERNAL_HOME_URL,
+                )
                 if (tabSummary.isBlank()) {
-                    emitToast("Open at least two websites to compare tabs")
+                    emitToast("Open regular (non-private) websites to compare tabs")
                     return
                 }
                 if (isArabic) "قارن بين التبويبات المفتوحة التالية وأوضح الفروق بينها:\n$tabSummary"

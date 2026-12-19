@@ -77,6 +77,13 @@ abstract class YakuzaDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: YakuzaDatabase? = null
 
+        /**
+         * Schema versioning policy:
+         * - Version 1 is the initial stable local schema.
+         * - Before incrementing [version], add an explicit androidx.room.migration.Migration(from, to)
+         *   via .addMigrations(...) and a Robolectric migration test so user bookmarks, history,
+         *   shortcuts, downloads, and permissions are never silently dropped on upgrade.
+         */
         fun getInstance(context: Context): YakuzaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
