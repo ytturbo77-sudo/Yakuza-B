@@ -58,3 +58,10 @@
 # Run Firestore security rules tests against local emulator
 FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 ```
+
+## Download APK from GitHub Actions
+After pushing this repository to GitHub, the workflow in `.github/workflows/build-apk.yml` automatically builds an installable debug APK:
+1. Open your repository on GitHub and click **Actions**.
+2. Select the latest **Build Yakuza B APK** run (or click **Run workflow**).
+3. Under **Artifacts**, click **YakuzaB-debug-apk** to download the ZIP containing the `.apk` file.
+
