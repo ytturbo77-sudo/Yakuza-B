@@ -1,0 +1,184 @@
+{
+  "entities": {
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "A user-saved webpage bookmark synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title for the bookmark."
+        },
+        "url": {
+          "type": "string",
+          "description": "HTTP or HTTPS destination URL."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Folder or category label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "title", "url", "folder", "createdAt", "updatedAt"]
+    },
+    "HistoryEntry": {
+      "title": "HistoryEntry",
+      "description": "A visited non-private webpage entry saved to the user's browsing history.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Page title at visit time."
+        },
+        "url": {
+          "type": "string",
+          "description": "Visited HTTP or HTTPS URL."
+        },
+        "visitedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when visited (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "title", "url", "visitedAt"]
+    },
+    "Shortcut": {
+      "title": "Shortcut",
+      "description": "A custom homepage quick-access shortcut.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short label shown below the shortcut icon."
+        },
+        "url": {
+          "type": "string",
+          "description": "HTTP or HTTPS shortcut target URL."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display order on the homepage grid."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "title", "url", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "BrowserPreferences": {
+      "title": "BrowserPreferences",
+      "description": "Synchronized browser settings and privacy defaults for the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "searchEngine": {
+          "type": "string",
+          "enum": ["GOOGLE", "DUCKDUCKGO", "BING", "BRAVE"]
+        },
+        "homepage": {
+          "type": "string",
+          "description": "Default homepage URL or internal home marker."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["EN", "AR"]
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["CHARCOAL", "OLED", "LIGHT"]
+        },
+        "fontScalePercent": {
+          "type": "integer",
+          "description": "Text scaling percentage between 75 and 150."
+        },
+        "blockThirdPartyCookies": {
+          "type": "boolean"
+        },
+        "blockPopups": {
+          "type": "boolean"
+        },
+        "blockAdsAndTrackers": {
+          "type": "boolean"
+        },
+        "httpsFirst": {
+          "type": "boolean"
+        },
+        "excludePrivateFromHistory": {
+          "type": "boolean"
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "searchEngine",
+        "homepage",
+        "language",
+        "themeMode",
+        "fontScalePercent",
+        "blockThirdPartyCookies",
+        "blockPopups",
+        "blockAdsAndTrackers",
+        "httpsFirst",
+        "excludePrivateFromHistory",
+        "notificationsEnabled",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "User-owned synchronized bookmarks."
+    },
+    "/users/{userId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "User-owned synchronized browsing history."
+    },
+    "/users/{userId}/shortcuts/{shortcutId}": {
+      "schema": { "$ref": "#/entities/Shortcut" },
+      "description": "User-owned synchronized homepage shortcuts."
+    },
+    "/users/{userId}/settings/{settingDocId}": {
+      "schema": { "$ref": "#/entities/BrowserPreferences" },
+      "description": "User-owned synchronized browser preferences."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Yakuza B",
+  "description": "A modern dark-themed Android web browser with WebView engine, tabs, bookmarks, history, downloads, privacy controls, cloud sync, and built-in Yakuza AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

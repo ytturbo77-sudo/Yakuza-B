@@ -1,0 +1,159 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUrl(url) {
+      return url is string && url.size() >= 1 && url.size() <= 2048 && url.matches('^https?://.+');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             isValidUrl(data.url) &&
+             data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 60 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHistoryEntry(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             isValidUrl(data.url) &&
+             data.visitedAt is timestamp && data.visitedAt <= request.time;
+    }
+
+    function isValidShortcut(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             isValidUrl(data.url) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.searchEngine in ['GOOGLE', 'DUCKDUCKGO', 'BING', 'BRAVE'] &&
+             data.homepage is string && data.homepage.size() >= 1 && data.homepage.size() <= 2048 &&
+             data.language in ['EN', 'AR'] &&
+             data.themeMode in ['CHARCOAL', 'OLED', 'LIGHT'] &&
+             data.fontScalePercent is int && data.fontScalePercent >= 75 && data.fontScalePercent <= 150 &&
+             data.blockThirdPartyCookies is bool &&
+             data.blockPopups is bool &&
+             data.blockAdsAndTrackers is bool &&
+             data.httpsFirst is bool &&
+             data.excludePrivateFromHistory is bool &&
+             data.notificationsEnabled is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/bookmarks/{bookmarkId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(bookmarkId);
+      allow create: if isOwner(userId) &&
+                       isValidId(bookmarkId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'url', 'folder', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'url', 'folder', 'createdAt', 'updatedAt']) &&
+                       isValidBookmark(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(bookmarkId) &&
+                       isValidBookmark(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'url', 'folder', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(bookmarkId);
+    }
+
+    match /users/{userId}/history/{entryId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(entryId);
+      allow create: if isOwner(userId) &&
+                       isValidId(entryId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'url', 'visitedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'url', 'visitedAt']) &&
+                       isValidHistoryEntry(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(entryId) &&
+                       isValidHistoryEntry(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'url', 'visitedAt']);
+      allow delete: if isOwner(userId) && isValidId(entryId);
+    }
+
+    match /users/{userId}/shortcuts/{shortcutId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(shortcutId);
+      allow create: if isOwner(userId) &&
+                       isValidId(shortcutId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'url', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'url', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       isValidShortcut(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(shortcutId) &&
+                       isValidShortcut(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'url', 'sortOrder', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(shortcutId);
+    }
+
+    match /users/{userId}/settings/{settingDocId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(settingDocId);
+      allow create: if isOwner(userId) &&
+                       isValidId(settingDocId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'searchEngine', 'homepage', 'language', 'themeMode',
+                         'fontScalePercent', 'blockThirdPartyCookies', 'blockPopups',
+                         'blockAdsAndTrackers', 'httpsFirst', 'excludePrivateFromHistory',
+                         'notificationsEnabled', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'searchEngine', 'homepage', 'language', 'themeMode',
+                         'fontScalePercent', 'blockThirdPartyCookies', 'blockPopups',
+                         'blockAdsAndTrackers', 'httpsFirst', 'excludePrivateFromHistory',
+                         'notificationsEnabled', 'updatedAt'
+                       ]) &&
+                       isValidPreferences(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(settingDocId) &&
+                       isValidPreferences(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'searchEngine', 'homepage', 'language', 'themeMode',
+                         'fontScalePercent', 'blockThirdPartyCookies', 'blockPopups',
+                         'blockAdsAndTrackers', 'httpsFirst', 'excludePrivateFromHistory',
+                         'notificationsEnabled', 'updatedAt'
+                       ]);
+      allow delete: if isOwner(userId) && isValidId(settingDocId);
+    }
+  }
+}
