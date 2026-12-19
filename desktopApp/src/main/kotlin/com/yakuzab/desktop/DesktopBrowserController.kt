@@ -79,6 +79,7 @@ class DesktopBrowserController(
     fun startEngineSafely() {
         try {
             engine.initialize()
+            isolation?.setThirdPartyCookiesBlocked(_settings.value.blockThirdPartyCookies)
         } catch (e: Exception) {
             privacyGuard.logDiagnostic("Engine init failed: ${e.javaClass.simpleName}")
             _statusMessage.value = "Engine startup error: ${e.message ?: e.javaClass.simpleName}"

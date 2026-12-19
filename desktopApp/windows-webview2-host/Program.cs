@@ -29,7 +29,10 @@ internal static class Program
     ];
 
     private static bool _adBlockEnabled = true;
+    private static bool _blockThirdPartyCookies = true;
     private static readonly ConcurrentDictionary<string, WebView2> Views = new();
+    private static readonly ConcurrentDictionary<string, bool> DesktopUserAgentModes = new();
+    private static readonly ConcurrentDictionary<string, string> DefaultUserAgents = new();
     private static Form? _hostForm;
     private static string? _privateTempDir;
 
@@ -91,7 +94,10 @@ internal static class Program
                 }
                 else if (cmd == "close" && root.TryGetProperty("tabId", out var cId))
                 {
-                    if (Views.TryRemove(cId.GetString() ?? "", out var v))
+                    var tabId = cId.GetString() ?? "";
+                    DesktopUserAgentModes.TryRemove(tabId, out _);
+                    DefaultUserAgents.TryRemove(tabId, out _);
+                    if (Views.TryRemove(tabId, out var v))
                         _hostForm?.Invoke(() => { v.Dispose(); });
                 }
                 else if (cmd == "stop" && root.TryGetProperty("tabId", out var sId))
@@ -99,9 +105,53 @@ internal static class Program
                     if (Views.TryGetValue(sId.GetString() ?? "", out var v))
                         _hostForm?.Invoke(() => v.CoreWebView2?.Stop());
                 }
+                else if (cmd == "ua" &&
+                         root.TryGetProperty("tabId", out var uaId) &&
+                         root.TryGetProperty("desktop", out var desktop))
+                {
+                    var tabId = uaId.GetString() ?? "";
+                    var desktopMode = desktop.GetBoolean();
+                    DesktopUserAgentModes[tabId] = desktopMode;
+                    _hostForm?.Invoke(() =>
+                    {
+                        if (Views.TryGetValue(tabId, out var v) && v.CoreWebView2 is { } core)
+                            ApplyUserAgentMode(tabId, core, desktopMode);
+                    });
+                }
+                else if (cmd == "find" &&
+                         root.TryGetProperty("tabId", out var findId) &&
+                         root.TryGetProperty("query", out var query) &&
+                         root.TryGetProperty("forward", out var forward))
+                {
+                    var tabId = findId.GetString() ?? "";
+                    _hostForm?.Invoke(() =>
+                    {
+                        if (Views.TryGetValue(tabId, out var v) && v.CoreWebView2 is { } core)
+                        {
+                            var searchText = query.GetString() ?? "";
+                            var backwards = !forward.GetBoolean();
+                            var script = searchText.Length == 0
+                                ? "window.getSelection()?.removeAllRanges();"
+                                : $"window.find({JsonSerializer.Serialize(searchText)}, false, {backwards.ToString().ToLowerInvariant()});";
+                            _ = core.ExecuteScriptAsync(script);
+                        }
+                    });
+                }
                 else if (cmd == "set_adblock" && root.TryGetProperty("enabled", out var ab))
                 {
                     _adBlockEnabled = ab.GetBoolean();
+                }
+                else if (cmd == "cookie_policy" && root.TryGetProperty("blockThirdParty", out var blockThirdParty))
+                {
+                    _blockThirdPartyCookies = blockThirdParty.GetBoolean();
+                    _hostForm?.Invoke(() =>
+                    {
+                        foreach (var view in Views.Values)
+                        {
+                            if (view.CoreWebView2 is { } core)
+                                ApplyCookiePolicy(core);
+                        }
+                    });
                 }
                 else if (cmd == "clear_all")
                 {
@@ -142,6 +192,10 @@ internal static class Program
             await view.EnsureCoreWebView2Async(env, options);
 
             var core = view.CoreWebView2;
+            DefaultUserAgents[tabId] = core.Settings.UserAgent;
+            if (DesktopUserAgentModes.TryGetValue(tabId, out var desktopMode))
+                ApplyUserAgentMode(tabId, core, desktopMode);
+            ApplyCookiePolicy(core);
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, e) =>
             {
@@ -187,6 +241,20 @@ internal static class Program
             _hostForm?.Show();
         }
         view.CoreWebView2.Navigate(url);
+    }
+
+    private static void ApplyUserAgentMode(string tabId, CoreWebView2 core, bool desktopMode)
+    {
+        core.Settings.UserAgent = desktopMode
+            ? DefaultUserAgents.GetValueOrDefault(tabId) ?? core.Settings.UserAgent
+            : "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36";
+    }
+
+    private static void ApplyCookiePolicy(CoreWebView2 core)
+    {
+        core.Profile.PreferredTrackingPreventionLevel = _blockThirdPartyCookies
+            ? CoreWebView2TrackingPreventionLevel.Strict
+            : CoreWebView2TrackingPreventionLevel.Balanced;
     }
 
     private static void CleanupPrivateDir()
